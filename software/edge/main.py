@@ -76,11 +76,16 @@ def main(argv: Optional[List[str]] = None) -> int:
     capture_attempts = 0
     capture_source_failed = False
     watchdog.start()
+    last_ping_s = time.monotonic()
     try:
         with camera:
             while a.count == 0 or successful_inspections < a.count:
                 if a.wait_for_trigger and isinstance(gpio, ESP32GPIOController):
                     if not gpio.poll_trigger():
+                        now_s = time.monotonic()
+                        if now_s - last_ping_s >= 2.0:
+                            gpio.ping()
+                            last_ping_s = now_s
                         time.sleep(0.005)
                         continue
                 else:

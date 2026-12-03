@@ -74,6 +74,7 @@ class ESP32GPIOController(GPIOController):
         self._transport = transport
         self._debouncer = debouncer or Debouncer(window_ms=15.0)
         self._on_watchdog_trip = on_watchdog_trip
+        self._pending_trigger = False
         self.last_command: str = ""
         super().__init__()
 
@@ -83,30 +84,40 @@ class ESP32GPIOController(GPIOController):
         self._transport.write_line(cmd)
         log.debug("ESP32 TX: %s", cmd)
 
+    def _handle_rx_line(self, line: str) -> None:
+        if line == "TRIG":
+            if self._debouncer.accept():
+                self._pending_trigger = True
+            else:
+                log.debug("ESP32 TRIG ignored by software debouncer")
+        elif line == "WDT_TRIP":
+            log.error("ESP32 hardware watchdog tripped")
+            if self._on_watchdog_trip:
+                self._on_watchdog_trip()
+        else:
+            log.debug("ESP32 RX: %s", line)
+
     def ping(self) -> bool:
         """Send a heartbeat to keep the ESP32 hardware watchdog fed."""
         self._transport.write_line("PING")
-        reply = self._transport.read_line()
-        return reply == "PONG"
+        for _ in range(8):
+            line = self._transport.read_line()
+            if not line:
+                return False
+            if line == "PONG":
+                return True
+            self._handle_rx_line(line)
+        return False
 
     def poll_trigger(self) -> bool:
         """Drain pending serial lines; return True if a debounced TRIG arrived."""
-        triggered = False
         while True:
             line = self._transport.read_line()
             if not line:
                 break
-            if line == "TRIG":
-                if self._debouncer.accept():
-                    triggered = True
-                else:
-                    log.debug("ESP32 TRIG ignored by software debouncer")
-            elif line == "WDT_TRIP":
-                log.error("ESP32 hardware watchdog tripped")
-                if self._on_watchdog_trip:
-                    self._on_watchdog_trip()
-            else:
-                log.debug("ESP32 RX: %s", line)
+            self._handle_rx_line(line)
+        triggered = self._pending_trigger
+        self._pending_trigger = False
         return triggered
 
     def close(self) -> None:

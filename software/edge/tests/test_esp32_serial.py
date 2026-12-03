@@ -73,11 +73,12 @@ def test_esp32_poll_trigger_debounces_and_handles_wdt_trip():
     assert ctrl.poll_trigger() is True
 
 
-def test_esp32_ping_checks_pong():
-    tx = FakeSerialTransport(["PONG"])
+def test_esp32_ping_checks_pong_without_dropping_trigger():
+    tx = FakeSerialTransport(["TRIG", "PONG"])
     ctrl = ESP32GPIOController(tx)
     assert ctrl.ping() is True
     assert tx.tx[-1] == "PING"
+    assert ctrl.poll_trigger() is True
 
 
 def test_cli_parses_serial_port_flags():
