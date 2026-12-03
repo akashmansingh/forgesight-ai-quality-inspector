@@ -16,7 +16,8 @@ from software.common.schemas import AlertType
 from software.edge.acquisition.camera import create_camera
 from software.edge.config import EdgeConfig
 from software.edge.inference.stub_inference import StubInferenceEngine
-from software.edge.io_control.gpio import MockGPIOController
+from software.edge.io_control.esp32_serial import ESP32GPIOController, PySerialTransport
+from software.edge.io_control.gpio import GPIOController, MockGPIOController
 from software.edge.pipeline import InspectionPipeline
 from software.edge.sinks import ConsoleSink, JsonLinesSink
 from software.edge.telemetry import make_temp_reader
@@ -26,6 +27,9 @@ from software.edge.watchdog.monitor import Watchdog
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="ForgeSight edge inspection runtime")
     p.add_argument("--mock-hardware", action="store_true", help="mock GPIO + SoC temperature")
+    p.add_argument("--serial-port", default=None, help="ESP32 USB serial port (e.g. COM3 or /dev/ttyUSB0)")
+    p.add_argument("--baudrate", type=int, default=115200, help="ESP32 serial baudrate")
+    p.add_argument("--wait-for-trigger", action="store_true", help="wait for TRIG from ESP32 instead of interval timer")
     p.add_argument("--mock-camera", action="store_true", help="synthetic / folder / webcam / video source")
     p.add_argument("--use-stub-engine", action="store_true", help="fake NPU detections")
     p.add_argument("--camera-source", default=None, help="folder, webcam index or video file")
@@ -43,8 +47,10 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Optional[List[str]] = None) -> int:
     p = build_parser()
     a = p.parse_args(argv)
-    if not a.mock_hardware:
-        p.error("real GPIO driver not implemented yet (needs KiCad pinout): use --mock-hardware")
+    if not a.mock_hardware and not a.serial_port:
+        p.error("use --mock-hardware or --serial-port <PORT> for ESP32 I/O bridge")
+    if a.wait_for_trigger and not a.serial_port:
+        p.error("--wait-for-trigger requires --serial-port")
     if not a.use_stub_engine:
         p.error("RKNN engine not implemented yet: use --use-stub-engine")
     logging.basicConfig(level=logging.DEBUG if a.verbose else logging.WARNING, format="%(levelname)s %(name)s: %(message)s")
@@ -54,7 +60,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     sinks = [ConsoleSink()] + ([JsonLinesSink(a.jsonl)] if a.jsonl else [])
     config = EdgeConfig(frame_dir=Path(a.frames_dir) if a.frames_dir else None)
     watchdog = Watchdog()
-    gpio = MockGPIOController()
+    gpio: GPIOController = (
+        ESP32GPIOController(PySerialTransport(a.serial_port, a.baudrate))
+        if a.serial_port
+        else MockGPIOController()
+    )
     pipeline = InspectionPipeline(
         camera, StubInferenceEngine(a.defect_rate, a.seed), gpio, watchdog,
         make_temp_reader(True, a.seed), sinks, config,
@@ -69,7 +79,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     try:
         with camera:
             while a.count == 0 or successful_inspections < a.count:
-                time.sleep(a.interval_ms / 1000.0)
+                if a.wait_for_trigger and isinstance(gpio, ESP32GPIOController):
+                    if not gpio.poll_trigger():
+                        time.sleep(0.005)
+                        continue
+                else:
+                    time.sleep(a.interval_ms / 1000.0)
                 capture_attempts += 1
                 r = pipeline.run_once()
                 if r:

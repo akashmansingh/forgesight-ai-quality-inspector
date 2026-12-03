@@ -78,3 +78,17 @@ def test_esp32_ping_checks_pong():
     ctrl = ESP32GPIOController(tx)
     assert ctrl.ping() is True
     assert tx.tx[-1] == "PING"
+
+
+def test_cli_parses_serial_port_flags():
+    from software.edge.main import build_parser
+
+    args = build_parser().parse_args([
+        "--serial-port", "COM4",
+        "--baudrate", "115200",
+        "--wait-for-trigger",
+        "--use-stub-engine",
+    ])
+    assert args.serial_port == "COM4"
+    assert args.baudrate == 115200
+    assert args.wait_for_trigger is True
