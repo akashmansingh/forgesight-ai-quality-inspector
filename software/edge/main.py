@@ -15,6 +15,7 @@ from typing import List, Optional
 from software.common.schemas import AlertType
 from software.edge.acquisition.camera import create_camera
 from software.edge.config import EdgeConfig
+from software.edge.inference.onnx_inference import ONNXInferenceEngine
 from software.edge.inference.stub_inference import StubInferenceEngine
 from software.edge.io_control.gpio import MockGPIOController
 from software.edge.pipeline import InspectionPipeline
@@ -28,6 +29,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--mock-hardware", action="store_true", help="mock GPIO + SoC temperature")
     p.add_argument("--mock-camera", action="store_true", help="synthetic / folder / webcam / video source")
     p.add_argument("--use-stub-engine", action="store_true", help="fake NPU detections")
+    p.add_argument("--use-onnx-engine", action="store_true", help="run local ONNX Runtime inference")
+    p.add_argument("--onnx-model", default=None, help="path to exported .onnx model")
+    p.add_argument("--onnx-conf", type=float, default=0.25, help="ONNX confidence threshold")
     p.add_argument("--camera-source", default=None, help="folder, webcam index or video file")
     p.add_argument("--count", type=int, default=10, help="inspections to run (0 = forever)")
     p.add_argument("--interval-ms", type=float, default=200.0, help="simulated time between triggers")
@@ -45,8 +49,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     a = p.parse_args(argv)
     if not a.mock_hardware:
         p.error("real GPIO driver not implemented yet (needs KiCad pinout): use --mock-hardware")
-    if not a.use_stub_engine:
-        p.error("RKNN engine not implemented yet: use --use-stub-engine")
+    if not a.use_stub_engine and not a.use_onnx_engine:
+        p.error("select an inference engine: --use-stub-engine or --use-onnx-engine --onnx-model <path>")
+    if a.use_onnx_engine and not a.onnx_model:
+        p.error("--use-onnx-engine requires --onnx-model <path>")
     logging.basicConfig(level=logging.DEBUG if a.verbose else logging.WARNING, format="%(levelname)s %(name)s: %(message)s")
 
     synthetic = {"seed": a.seed, "geometry_fault_rate": a.geometry_fault_rate} if (a.mock_camera and not a.camera_source) else {}
@@ -55,8 +61,13 @@ def main(argv: Optional[List[str]] = None) -> int:
     config = EdgeConfig(frame_dir=Path(a.frames_dir) if a.frames_dir else None)
     watchdog = Watchdog()
     gpio = MockGPIOController()
+    engine = (
+        ONNXInferenceEngine(a.onnx_model, conf_threshold=a.onnx_conf)
+        if a.use_onnx_engine
+        else StubInferenceEngine(a.defect_rate, a.seed)
+    )
     pipeline = InspectionPipeline(
-        camera, StubInferenceEngine(a.defect_rate, a.seed), gpio, watchdog,
+        camera, engine, gpio, watchdog,
         make_temp_reader(True, a.seed), sinks, config,
     )
 
