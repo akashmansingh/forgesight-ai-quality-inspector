@@ -8,3 +8,4 @@ fastapi>=0.151.0
 starlette>=1.7,<1.8
 uvicorn[standard]>=0.29
 psutil>=5.9
+pyserial>=3.5
